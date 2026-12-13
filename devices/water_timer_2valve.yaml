@@ -2,6 +2,13 @@
 # ESPHome Package: 2-Valve Tuya BLE Water Timer
 # Supported Models: Haozee Dual, Diivoo WT-05, Diivoo WT-05W, SGW08MB, IHOMECAM
 # Note: DP mappings originally reverse-engineered by Technerd-SG/hassio-diivoo2mqtt
+# Run time / mode / weather delay DPs also match make-all/tuya-local
+# devices/diivoo_wt05_watervalve.yaml. Tested on an Insoma SGW08MB.
+#
+# Auto-off: every "open" sends the valve's Run Time with it, so the timer closes
+# the valve by itself, even without Wi-Fi or Home Assistant. The timer resets
+# its run time to 0 after each run, so the gateway resends it every time. As a
+# backup, the gateway closes a valve 2 min after its Run Time.
 # ==============================================================================
 
 substitutions:
@@ -16,6 +23,16 @@ substitutions:
   valve_1_dp: "105"      # Standard Left Valve DP
   valve_2_dp: "104"      # Standard Right Valve DP
   battery_dp: "11"       # Battery percentage DP
+  valve_1_run_time_dp: "106"       # Run time Valve 1, minutes (countdown_1)
+  valve_2_run_time_dp: "103"       # Run time Valve 2, minutes (countdown_2)
+  valve_1_last_run_dp: "111"       # Last run time Valve 1, seconds (use_time_1)
+  valve_2_last_run_dp: "110"       # Last run time Valve 2, seconds (use_time_2)
+  valve_1_mode_dp: "112"           # manual / auto / idle
+  valve_2_mode_dp: "113"
+  valve_1_weather_delay_dp: "117"  # off / 1-7 days
+  valve_2_weather_delay_dp: "114"
+  default_run_time_min: "10"       # Run time until changed in Home Assistant
+  max_run_time_min: "1440"
 
 tuya_ble_node:
   - id: ${timer_node_id}
@@ -24,6 +41,26 @@ tuya_ble_node:
     device_id: ${timer_device_id}
     uuid: ${timer_uuid}
     tuya_ble_client_id: ${tuya_client_id}
+
+script:
+  - id: valve_1_failsafe
+    mode: restart
+    then:
+      - delay: !lambda |-
+          float m = id(valve_1_run_time).state;
+          if (std::isnan(m) || m < 1) m = 60;
+          return (uint32_t) ((m + 2) * 60000);
+      - logger.log: "Valve 1 still open after its run time: closing it from the gateway"
+      - switch.turn_off: valve_1
+  - id: valve_2_failsafe
+    mode: restart
+    then:
+      - delay: !lambda |-
+          float m = id(valve_2_run_time).state;
+          if (std::isnan(m) || m < 1) m = 60;
+          return (uint32_t) ((m + 2) * 60000);
+      - logger.log: "Valve 2 still open after its run time: closing it from the gateway"
+      - switch.turn_off: valve_2
 
 globals:
   - id: v1_start_ms
@@ -37,12 +74,14 @@ switch:
   - platform: tuya_ble_node
     tuya_ble_node_id: ${timer_node_id}
     dp_id: ${valve_1_dp}
+    run_time_number: valve_1_run_time
     name: ${valve_1_name}
     id: valve_1
     icon: mdi:sprinkler
     on_turn_on:
       - lambda: |-
           id(v1_start_ms) = esphome::millis();
+      - script.execute: valve_1_failsafe
     on_turn_off:
       - lambda: |-
           if (id(v1_start_ms) > 0) {
@@ -52,16 +91,19 @@ switch:
             }
             id(v1_start_ms) = 0;
           }
+      - script.stop: valve_1_failsafe
 
   - platform: tuya_ble_node
     tuya_ble_node_id: ${timer_node_id}
     dp_id: ${valve_2_dp}
+    run_time_number: valve_2_run_time
     name: ${valve_2_name}
     id: valve_2
     icon: mdi:sprinkler
     on_turn_on:
       - lambda: |-
           id(v2_start_ms) = esphome::millis();
+      - script.execute: valve_2_failsafe
     on_turn_off:
       - lambda: |-
           if (id(v2_start_ms) > 0) {
@@ -70,6 +112,85 @@ switch:
               id(last_run_2).publish_state((float)elapsed);
             }
             id(v2_start_ms) = 0;
+          }
+      - script.stop: valve_2_failsafe
+
+# Run time per valve (minutes): sent with every "open" so the timer closes
+# the valve itself.
+number:
+  - platform: tuya_ble_node
+    tuya_ble_node_id: ${timer_node_id}
+    dp_id: ${valve_1_run_time_dp}
+    name: "${valve_1_name} Run Time"
+    id: valve_1_run_time
+    icon: mdi:timer-cog-outline
+    unit_of_measurement: "min"
+    mode: box
+    min_value: 1
+    max_value: ${max_run_time_min}
+    step: 1
+    initial_value: ${default_run_time_min}
+
+  - platform: tuya_ble_node
+    tuya_ble_node_id: ${timer_node_id}
+    dp_id: ${valve_2_run_time_dp}
+    name: "${valve_2_name} Run Time"
+    id: valve_2_run_time
+    icon: mdi:timer-cog-outline
+    unit_of_measurement: "min"
+    mode: box
+    min_value: 1
+    max_value: ${max_run_time_min}
+    step: 1
+    initial_value: ${default_run_time_min}
+
+# Weather delay: the timer skips its own scheduled watering for N days.
+select:
+  - platform: tuya_ble_node
+    tuya_ble_node_id: ${timer_node_id}
+    dp_id: ${valve_1_weather_delay_dp}
+    options: ["off", "1 day", "2 days", "3 days", "4 days", "5 days", "6 days", "7 days"]
+    name: "${valve_1_name} Weather Delay"
+    icon: mdi:weather-cloudy-clock
+
+  - platform: tuya_ble_node
+    tuya_ble_node_id: ${timer_node_id}
+    dp_id: ${valve_2_weather_delay_dp}
+    options: ["off", "1 day", "2 days", "3 days", "4 days", "5 days", "6 days", "7 days"]
+    name: "${valve_2_name} Weather Delay"
+    icon: mdi:weather-cloudy-clock
+
+text_sensor:
+  - platform: tuya_ble_node
+    tuya_ble_node_id: ${timer_node_id}
+    all_datapoints: true
+    name: "Timer Data Points"
+    icon: mdi:format-list-numbered
+    entity_category: diagnostic
+
+  - platform: tuya_ble_node
+    tuya_ble_node_id: ${timer_node_id}
+    dp_id: ${valve_1_mode_dp}
+    options: ["manual", "auto", "idle"]
+    name: "${valve_1_name} Mode"
+    icon: mdi:state-machine
+
+  - platform: tuya_ble_node
+    tuya_ble_node_id: ${timer_node_id}
+    dp_id: ${valve_2_mode_dp}
+    options: ["manual", "auto", "idle"]
+    name: "${valve_2_name} Mode"
+    icon: mdi:state-machine
+
+button:
+  # Asks the timer to report all its data points again.
+  - platform: template
+    name: "Refresh Timer Status"
+    icon: mdi:refresh
+    on_press:
+      - lambda: |-
+          if (id(${timer_node_id}).is_connected()) {
+            id(${timer_node_id}).request_status();
           }
 
 binary_sensor:
@@ -90,6 +211,24 @@ sensor:
     device_class: battery
     state_class: measurement
     icon: mdi:battery
+
+  - platform: tuya_ble_node
+    tuya_ble_node_id: ${timer_node_id}
+    dp_id: ${valve_1_last_run_dp}
+    name: "${valve_1_name} Last Run (Timer)"
+    unit_of_measurement: "s"
+    accuracy_decimals: 0
+    device_class: duration
+    icon: mdi:timer-check-outline
+
+  - platform: tuya_ble_node
+    tuya_ble_node_id: ${timer_node_id}
+    dp_id: ${valve_2_last_run_dp}
+    name: "${valve_2_name} Last Run (Timer)"
+    unit_of_measurement: "s"
+    accuracy_decimals: 0
+    device_class: duration
+    icon: mdi:timer-check-outline
 
   - platform: template
     name: "Last Run Time ${valve_1_name}"

@@ -222,7 +222,24 @@ inline uint16_t tuya_crc16(const uint8_t *data, size_t length) {
 | **103** | `0x67` | Integer (`0x02`) | `countdown_2` | Irrigation duration 2 (minutes) |
 | **111** | `0x6F` | Integer (`0x02`) | `use_time_1` | Last Run Time Valve 1 (seconds) |
 | **110** | `0x6E` | Integer (`0x02`) | `use_time_2` | Last Run Time Valve 2 (seconds) |
-| **101** | `0x65` | String (`0x03`) | `normal_timer` | On-device schedule configuration |
+| **112** | `0x70` | Enum (`0x04`) | | **Valve 1 Mode** (0 manual, 1 auto, 2 idle) |
+| **113** | `0x71` | Enum (`0x04`) | | **Valve 2 Mode** (0 manual, 1 auto, 2 idle) |
+| **117** | `0x75` | Enum (`0x04`) | | **Valve 1 Weather Delay** (0 off, 1-7 days); writable, tested |
+| **114** | `0x72` | Enum (`0x04`) | | **Valve 2 Weather Delay** (0 off, 1-7 days); writable |
+| **101** | `0x65` | Raw (`0x00` over BLE) | `normal_timer` | On-device schedules (see below) |
+| **102** | `0x66` | Raw (`0x00` over BLE) | `cycle_timer` | On-device cycle schedules (see below) |
+
+### Auto-off: run time sent with every "open"
+The timer only closes a valve by itself if it has a run time (DP 106 / 103, minutes). It resets that run time to **0** after every run, and 0 means "stay open until told to close". The 2-valve package therefore sends the valve's **Run Time** number and the valve-on DP in **one** command frame (`6a 02 04 00 00 00 0a 69 01 01 01` = 10 min + Valve 1 on). The timer then closes the valve itself, even if Wi-Fi, the gateway or Home Assistant goes down. Tested on an Insoma SGW08MB: a 1 minute run closed after 60 s with no "close" sent.
+
+As a backup the gateway closes a valve 2 minutes after its run time. Device reports of the run time DP do not overwrite the Run Time number, because the timer reports 0 between runs.
+
+### Schedules (DP 101 / 102), not yet used by this gateway
+Decoded by [ShonP40/Tuya-BLE](https://github.com/ShonP40/Tuya-BLE/blob/main/docs/hoselink-tap-timer.md) for product `qycalacn` (same DP map). Both start with a `00` byte; reports are `00` + records, so an empty report is `00`. Writes: `00 03` + record without id (create), `00 02` + full record (edit), `00 04 id` (delete).
+* **DP 101, 14-byte record:** id, start (minutes after midnight, 2 B), duration (min, 2 B), weekday mask (bit 0 = Sunday), unknown (100), flags (high nibble 0 weekly / 1 odd days / 2 even days / 4 every N days; bit 0 enabled), start date (year 2 B, month, day), interval days, outlet (0 = valve 1).
+* **DP 102, 12-byte record:** id, flags (bit 0 enabled, bit 1 outlet), weekday mask, start (2 B), end (2 B), duration (2 B), interval (min, 2 B), unknown.
+
+The `Timer Data Points` entity shows these as hex when the timer reports any.
 
 ---
 
@@ -250,6 +267,14 @@ components/
     ├── sensor/             # ESPHome Sensor entity (Battery, Durations)
     │   ├── __init__.py
     │   └── tuya_ble_sensor.h
+    ├── number/             # Value DP setting, kept in flash (Run Time); `run_time_number` on a switch sends it with "open"
+    │   ├── __init__.py
+    │   └── tuya_ble_number.h
+    ├── select/             # Enum DP setting (Weather Delay)
+    │   ├── __init__.py
+    │   └── tuya_ble_select.h
+    ├── text_sensor/        # One enum DP as text (Mode), or `all_datapoints: true` (every DP reported)
+    │   └── __init__.py
     └── binary_sensor/      # ESPHome Connectivity Sensor
         ├── __init__.py
         └── tuya_ble_binary_sensor.h
@@ -573,6 +598,12 @@ Once the ESP32-C3 is connected to Home Assistant, the following entities are exp
 | `sensor.living_room_ble_water_timer_gateway_last_run_time_valve_1` | **Last Run Time Valve 1** | Duration of last irrigation cycle 1 (s) |
 | `sensor.living_room_ble_water_timer_gateway_last_run_time_valve_2` | **Last Run Time Valve 2** | Duration of last irrigation cycle 2 (s) |
 | `sensor.living_room_ble_water_timer_gateway_gateway_ip_address` | **Gateway IP Address** | ESP32-C3 Wi-Fi IP address |
+| `number.…_valve_1_left_run_time` / `…_valve_2_right_run_time` | **Valve 1/2 Run Time** | Auto-off after this many minutes (1-1440, default 10) |
+| `select.…_valve_1_left_weather_delay` / `…_valve_2_right_weather_delay` | **Valve 1/2 Weather Delay** | Skip the timer's own schedules for 1-7 days |
+| `sensor.…_valve_1_left_mode` / `…_valve_2_right_mode` | **Valve 1/2 Mode** | manual / auto / idle |
+| `sensor.…_valve_1_left_last_run_timer` / `…_valve_2_right_last_run_timer` | **Valve 1/2 Last Run (Timer)** | Last run as reported by the timer (s) |
+| `sensor.…_timer_data_points` | **Timer Data Points** | Every DP the timer has reported, as `id=type:value` |
+| `button.…_refresh_timer_status` | **Refresh Timer Status** | Ask the timer to report all DPs again |
 
 ---
 
