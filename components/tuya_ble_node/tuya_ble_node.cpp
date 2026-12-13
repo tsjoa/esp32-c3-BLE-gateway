@@ -117,23 +117,53 @@ void TuyaBLENode::toggle(bool value) {
   this->send_dp_bool(0x14, value);
 }
 
-void TuyaBLENode::send_dp_bool(uint8_t dp_id, bool value) {
+void TuyaBLENode::append_dp_bool(std::vector<unsigned char> &payload, uint8_t dp_id, bool value) {
+  payload.insert(payload.end(), { dp_id, DP_TYPE_BOOL, 0x01, (unsigned char)(value ? 1 : 0) });
+}
+
+void TuyaBLENode::append_dp_value(std::vector<unsigned char> &payload, uint8_t dp_id, int32_t value) {
+  uint32_t v = (uint32_t)value;
+  payload.insert(payload.end(), {
+    dp_id, DP_TYPE_VALUE, 0x04,
+    (unsigned char)(v >> 24), (unsigned char)(v >> 16), (unsigned char)(v >> 8), (unsigned char)v
+  });
+}
+
+void TuyaBLENode::send_dps(const std::vector<unsigned char> &payload) {
   if(!this->has_client) {
     ESP_LOGW(TAG, "No client registered at node");
     return;
   }
 
-  ESP_LOGI(TAG, "Enqueue DP %d -> %s", dp_id, value ? "TRUE (ON)" : "FALSE (OFF)");
-
   TYBLECommand command = {
     TuyaBLECode::FUN_SENDER_DPS,
-    { dp_id, 0x01, 0x01, (unsigned char)(value ? 1 : 0) },
+    payload,
     this->session_key,
     0,
     3,
   };
 
   this->enqueue_command(&command);
+}
+
+void TuyaBLENode::send_dp_bool(uint8_t dp_id, bool value) {
+  ESP_LOGI(TAG, "Enqueue DP %d -> %s", dp_id, value ? "TRUE (ON)" : "FALSE (OFF)");
+  std::vector<unsigned char> payload;
+  append_dp_bool(payload, dp_id, value);
+  this->send_dps(payload);
+}
+
+void TuyaBLENode::send_dp_enum(uint8_t dp_id, uint8_t value) {
+  ESP_LOGI(TAG, "Enqueue DP %d -> enum %d", dp_id, value);
+  std::vector<unsigned char> payload{ dp_id, DP_TYPE_ENUM, 0x01, value };
+  this->send_dps(payload);
+}
+
+void TuyaBLENode::send_dp_value(uint8_t dp_id, int32_t value) {
+  ESP_LOGI(TAG, "Enqueue DP %d -> %d", dp_id, value);
+  std::vector<unsigned char> payload;
+  append_dp_value(payload, dp_id, value);
+  this->send_dps(payload);
 }
 
 }  // namespace tuya_ble_node
